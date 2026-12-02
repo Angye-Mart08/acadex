@@ -5,7 +5,7 @@ import { z, ZodError } from 'zod'
 import { AuthError, cancelRoleSelection, changeAccountPasswordWithCode, changeActiveRole, changeLockedOutPassword, currentUserFromToken, login, requestAccountPasswordCode, requestPasswordChange, revokeSession, selectRole, verifyAccountPasswordCode, verifyLockoutPasswordCode } from './auth.js'
 import { checkDatabaseConnection, initializeDatabase } from './db.js'
 import { config } from './config.js'
-import { DataError, cancelTutorRecovery, completeTutorRecovery, createMonitorAvailability, createRequest, createTutorAvailability, createTutorRecovery, dashboard, deleteMonitorAvailability, deleteTutorAvailability, deleteTutorReport, getTutorReport, getTutorReportAttachment, listPeriods, listPortalAvailability, listPortalSessions, listRequests, listStudentStaffSchedules, listSubjects, listTutorAssignments, listTutorRecoverableSessions, listTutorRecoveries, listTutorReportableSessions, saveTutorReport, submitTutorReport, tutorDashboard, updateMonitorAvailability, updateTutorAvailability, updateTutorReport } from './data.js'
+import { DataError, cancelTutorRecovery, completeTutorRecovery, createMonitorAvailability, createRequest, createTutorAvailability, createTutorRecovery, dashboard, deleteMonitorAvailability, deleteTutorAvailability, deleteTutorReport, getTutorReport, getTutorReportAttachment, listAvailableScheduleSpaces, listPeriods, listPortalAvailability, listPortalSessions, listRequests, listStudentStaffSchedules, listSubjects, listTutorAssignments, listTutorRecoverableSessions, listTutorRecoveries, listTutorReportableSessions, saveTutorReport, submitTutorReport, tutorDashboard, updateMonitorAvailability, updateTutorAvailability, updateTutorReport } from './data.js'
 import { adminCatalogs, adminDashboard, adminDbStatus, adminReport, assignAdminRequest, assignStudentRequest, changePassword, createAdminFaculty, createAdminPeriod, createAdminProgram, createAdminRequest, createAdminSpace, createAdminSubject, createAdminUser, decideTutorRequest, deleteAdminFaculty, deleteAdminPeriod, deleteAdminProgram, deleteAdminRequest, deleteAdminSpace, deleteAdminSubject, deleteAdminUser, exportTemporaryCredentials, listAdminFaculties, listAdminPeriods, listAdminPrograms, listAdminRequestSlots, listAdminRequestStaff, listAdminRequests, listAdminSpaces, listAdminSubjects, listAdminUsers, listCredentials, listPasswordChangeRequests, listSettings, listStudentRequestStaff, listSuspendedAccounts, resetCredential, unlockSuspendedAccount, updateAdminFaculty, updateAdminPeriod, updateAdminProgram, updateAdminRequest, updateAssignedRequestStatus, updateAdminSpace, updateAdminSubject, updateAdminUser, updateSettings } from './admin.js'
 import { getMonthlyTutorReport, listNotifications, markAllNotificationsRead, markNotificationRead, saveMonthlyTutorDraft } from './notifications.js'
 import { createActivity, getActivityFile, listActivities, listActivitySessions, listActivityStudents, submitActivity } from './activities.js'
@@ -219,6 +219,10 @@ router.get('/portal/dashboard', requireSession, async (req, res, next) => {
 
 router.get('/availability', requireSession, async (req, res, next) => {
   try { res.json(await listPortalAvailability(req.session)) } catch (error) { next(error) }
+})
+
+router.get('/schedule-spaces', requireSession, async (req, res, next) => {
+  try { res.json(await listAvailableScheduleSpaces(req.session, req.query)) } catch (error) { next(error) }
 })
 
 router.get('/student/staff-schedules', requireSession, requireRole('Estudiante'), async (req, res, next) => {

@@ -492,13 +492,18 @@ export function listPortalSessions(accessToken: string) {
 export function listPortalAvailability(accessToken: string) {
   return request<PortalAvailability[]>('/availability', authenticatedOptions(accessToken))
 }
+export function listAvailableScheduleSpaces(accessToken: string, input: { day: string; startTime: string; endTime: string; modality: 'Presencial'|'Virtual'|'Híbrida'; scheduleId?: number }) {
+  const query = new URLSearchParams({ day: input.day, startTime: input.startTime, endTime: input.endTime, modality: input.modality })
+  if (input.scheduleId) query.set('scheduleId', String(input.scheduleId))
+  return request<ApiSpace[]>(`/schedule-spaces?${query.toString()}`, authenticatedOptions(accessToken))
+}
 export function listStudentStaffSchedules(accessToken:string) { return request<StudentStaffSchedule[]>('/student/staff-schedules',authenticatedOptions(accessToken)) }
 
 export function getTutorDashboard(accessToken: string) { return request<TutorDashboardData>('/tutor/dashboard', authenticatedOptions(accessToken)) }
 export function getMonitorDashboard(accessToken:string) { return request<TutorDashboardData>('/monitor/dashboard',authenticatedOptions(accessToken)) }
 export function listTutorAssignments(accessToken: string) { return request<TutorAssignment[]>('/tutor/assignments', authenticatedOptions(accessToken)) }
-export function createTutorAvailability(accessToken: string, input: { assignmentId?: number; day: string; startTime: string; endTime: string; modality: 'Presencial'|'Virtual' }) { return request<{id:number}>('/tutor/availability', authenticatedOptions(accessToken,{method:'POST',body:JSON.stringify(input)})) }
-export function updateTutorAvailability(accessToken: string, id: number, input: { assignmentId?: number; day: string; startTime: string; endTime: string; modality: 'Presencial'|'Virtual' }) { return request<{id:number}>(`/tutor/availability/${id}`, authenticatedOptions(accessToken,{method:'PATCH',body:JSON.stringify(input)})) }
+export function createTutorAvailability(accessToken: string, input: { assignmentId?: number; day: string; startTime: string; endTime: string; modality: 'Presencial'|'Virtual'; spaceId: number|null }) { return request<{id:number}>('/tutor/availability', authenticatedOptions(accessToken,{method:'POST',body:JSON.stringify(input)})) }
+export function updateTutorAvailability(accessToken: string, id: number, input: { assignmentId?: number; day: string; startTime: string; endTime: string; modality: 'Presencial'|'Virtual'; spaceId: number|null }) { return request<{id:number}>(`/tutor/availability/${id}`, authenticatedOptions(accessToken,{method:'PATCH',body:JSON.stringify(input)})) }
 export function deleteTutorAvailability(accessToken: string,id:number) { return request<void>(`/tutor/availability/${id}`,authenticatedOptions(accessToken,{method:'DELETE'})) }
 export function createMonitorAvailability(accessToken:string,input:{day:string;startTime:string;endTime:string;modality:'Presencial'|'Virtual'|'Híbrida';spaceId:number|null}) { return request<{id:number}>('/monitor/availability',authenticatedOptions(accessToken,{method:'POST',body:JSON.stringify(input)})) }
 export function updateMonitorAvailability(accessToken:string,id:number,input:{day:string;startTime:string;endTime:string;modality:'Presencial'|'Virtual'|'Híbrida';spaceId:number|null}) { return request<{id:number}>(`/monitor/availability/${id}`,authenticatedOptions(accessToken,{method:'PATCH',body:JSON.stringify(input)})) }
