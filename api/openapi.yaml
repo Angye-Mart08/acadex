@@ -970,6 +970,47 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /schedule-spaces:
+    get:
+      tags: [Portal personal]
+      summary: Consultar espacios disponibles para un bloque semanal
+      operationId: listAvailableScheduleSpaces
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: day
+          in: query
+          required: true
+          schema: { type: string, enum: [Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, Domingo] }
+        - name: startTime
+          in: query
+          required: true
+          schema: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        - name: endTime
+          in: query
+          required: true
+          schema: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        - name: modality
+          in: query
+          required: true
+          schema: { type: string, enum: [Presencial, Virtual, Híbrida] }
+        - name: scheduleId
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, description: Horario propio que se está editando y debe excluirse de sus ocupaciones actuales. }
+      responses:
+        '200':
+          description: Espacios activos libres en ese día y rango horario, compatibles con la modalidad.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Space' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: No hay un periodo académico activo. }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /sessions:
     get:
       tags: [Portal personal]
@@ -1542,6 +1583,7 @@ paths:
                 startTime: { type: string, format: time }
                 endTime: { type: string, format: time }
                 modality: { type: string, enum: [Presencial, Virtual] }
+                spaceId: { type: [integer, 'null'], minimum: 1, description: Requerido para modalidad presencial; compatible con el día y horario seleccionado. }
       responses:
         '201': { description: Bloque creado. }
         '409': { description: El horario se cruza con otro bloque. }
@@ -1565,6 +1607,7 @@ paths:
                 startTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
                 endTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
                 modality: { type: string, enum: [Presencial, Virtual] }
+                spaceId: { type: [integer, 'null'], minimum: 1, description: Requerido para modalidad presencial; compatible con el día y horario seleccionado. }
       responses:
         '200': { description: Bloque actualizado. }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1592,7 +1635,7 @@ paths:
                 startTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
                 endTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
                 modality: { type: string, enum: [Presencial, Virtual, Híbrida] }
-                spaceId: { type: [integer, 'null'], minimum: 1 }
+                spaceId: { type: [integer, 'null'], minimum: 1, description: Requerido para modalidad presencial o híbrida; compatible con el día y horario seleccionado. }
       responses:
         '201': { description: Bloque creado en el periodo activo. }
         '409': { description: Cruce con otro bloque o ausencia de periodo activo. }
@@ -1615,7 +1658,7 @@ paths:
                 startTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
                 endTime: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
                 modality: { type: string, enum: [Presencial, Virtual, Híbrida] }
-                spaceId: { type: [integer, 'null'], minimum: 1 }
+                spaceId: { type: [integer, 'null'], minimum: 1, description: Requerido para modalidad presencial o híbrida; compatible con el día y horario seleccionado. }
       responses:
         '200': { description: Horario actualizado. }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2604,6 +2647,7 @@ components:
       required: [id, day, startTime, endTime, subject, place, status]
       properties:
         id: { type: integer, minimum: 1 }
+        spaceId: { type: [integer, 'null'], minimum: 1 }
         day: { type: string, enum: [Lunes, Martes, Miércoles, Jueves, Viernes, Sábado] }
         startTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
         endTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }

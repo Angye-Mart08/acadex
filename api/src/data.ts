@@ -451,7 +451,7 @@ export async function listPortalAvailability(session: any) {
 
   if (session.activeRole !== 'Tutor') return []
   const [rows] = await pool.query(
-    `SELECT d.id_disponibilidad AS id, d.id_asignacion AS assignmentId, d.dia_semana AS day,
+    `SELECT d.id_disponibilidad AS id, d.id_asignacion AS assignmentId, ae.id_espacio AS spaceId, d.dia_semana AS day,
             TIME_FORMAT(d.hora_inicio, '%H:%i') AS startTime,
             TIME_FORMAT(d.hora_fin, '%H:%i') AS endTime,
             a.nombre AS subject,
@@ -460,8 +460,10 @@ export async function listPortalAvailability(session: any) {
        FROM Disponibilidad d
        JOIN AsignacionAcademica aa ON aa.id_asignacion = d.id_asignacion
        JOIN Rol r ON r.id_rol = aa.id_rol
+       JOIN PeriodoAcademico p ON p.id_periodo = aa.id_periodo
        JOIN Asignatura a ON a.id_asignatura = aa.id_asignatura
        LEFT JOIN AsignacionEspacio ae ON ae.id_disponibilidad = d.id_disponibilidad AND ae.estado = 'Activo'
+         AND ae.fecha_inicio <= p.fecha_fin AND (ae.fecha_fin IS NULL OR ae.fecha_fin >= p.fecha_inicio)
        LEFT JOIN Espacio e ON e.id_espacio = ae.id_espacio
       WHERE aa.id_usuario = ?
         AND r.nombre = 'Tutor'
@@ -475,6 +477,74 @@ export async function listPortalAvailability(session: any) {
     [session.user.id],
   )
   return rows
+}
+
+const scheduleSpaceQuerySchema = z.object({
+  day: z.enum(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  modality: z.enum(['Presencial', 'Virtual', 'Híbrida']),
+  scheduleId: z.preprocess((value) => value === '' || value === undefined || value === null ? undefined : value, z.coerce.number().int().positive().optional()),
+}).refine((value) => value.endTime > value.startTime, { path: ['endTime'], message: 'La hora final debe ser posterior a la inicial.' })
+
+async function queryAvailableScheduleSpaces(db: any, input: z.infer<typeof scheduleSpaceQuerySchema>, periodId: number, role: 'Tutor' | 'Monitor', excludeScheduleId?: number) {
+  const spaceTypeCondition = input.modality === 'Virtual' ? "e.tipo = 'Virtual'" : "COALESCE(e.tipo, '') <> 'Virtual'"
+  const tutorScheduleExclusion = role === 'Tutor' ? excludeScheduleId ?? null : null
+  const monitorScheduleExclusion = role === 'Monitor' ? excludeScheduleId ?? null : null
+  const [rows] = await db.query(`
+    SELECT e.id_espacio AS id, e.codigo AS code, e.nombre AS name, COALESCE(e.tipo, 'Otro') AS type,
+           COALESCE(e.ubicacion, CONCAT_WS(' · ', e.edificio, e.bloque, e.salon)) AS location,
+           e.capacidad AS capacity, e.estado AS status
+      FROM Espacio e
+     WHERE e.estado = 'Activo' AND ${spaceTypeCondition}
+       AND NOT EXISTS (
+         SELECT 1
+           FROM AsignacionEspacio ae
+           JOIN Disponibilidad d ON d.id_disponibilidad = ae.id_disponibilidad AND d.estado = 'Activo'
+           JOIN AsignacionAcademica aa ON aa.id_asignacion = d.id_asignacion AND aa.estado = 'Activa'
+           JOIN PeriodoAcademico p ON p.id_periodo = aa.id_periodo AND p.estado = 'Activo'
+          WHERE ae.id_espacio = e.id_espacio AND ae.estado = 'Activo' AND p.id_periodo = ?
+            AND ae.fecha_inicio <= p.fecha_fin AND (ae.fecha_fin IS NULL OR ae.fecha_fin >= p.fecha_inicio)
+            AND d.dia_semana = ? AND d.hora_inicio < ? AND d.hora_fin > ?
+            AND (? IS NULL OR d.id_disponibilidad <> ?)
+       )
+       AND NOT EXISTS (
+         SELECT 1
+           FROM HorarioMonitor hm
+          WHERE hm.id_espacio = e.id_espacio AND hm.id_periodo = ? AND hm.estado = 'Activo'
+            AND hm.dia_semana = ? AND hm.hora_inicio < ? AND hm.hora_fin > ?
+            AND (? IS NULL OR hm.id_horario_monitor <> ?)
+       )
+     ORDER BY e.codigo, e.nombre`,
+  [periodId, input.day, input.endTime, input.startTime, tutorScheduleExclusion, tutorScheduleExclusion,
+    periodId, input.day, input.endTime, input.startTime, monitorScheduleExclusion, monitorScheduleExclusion])
+  return rows
+}
+
+export async function listAvailableScheduleSpaces(session: any, payload: unknown) {
+  if (session.activeRole !== 'Tutor' && session.activeRole !== 'Monitor') {
+    throw new DataError(403, 'FORBIDDEN', 'Esta consulta está disponible para tutores y monitores.')
+  }
+  const input = scheduleSpaceQuerySchema.parse(payload)
+  if (session.activeRole === 'Tutor' && input.day === 'Domingo') {
+    throw new DataError(422, 'INVALID_TUTOR_DAY', 'El horario de tutoría solo admite días de lunes a sábado.')
+  }
+  const [periods] = await pool.query("SELECT id_periodo AS id FROM PeriodoAcademico WHERE estado = 'Activo' ORDER BY fecha_inicio DESC LIMIT 1")
+  if (!periods.length) throw new DataError(409, 'ACTIVE_PERIOD_REQUIRED', 'No hay un periodo académico activo para consultar espacios.')
+  const periodId = Number(periods[0].id)
+
+  if (input.scheduleId && session.activeRole === 'Tutor') {
+    const [owned] = await pool.query(`SELECT d.id_disponibilidad
+      FROM Disponibilidad d JOIN AsignacionAcademica aa ON aa.id_asignacion = d.id_asignacion
+     WHERE d.id_disponibilidad = ? AND aa.id_usuario = ? AND aa.id_periodo = ? AND d.estado = 'Activo'`, [input.scheduleId, session.user.id, periodId])
+    if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El horario no existe o no te pertenece.')
+  }
+  if (input.scheduleId && session.activeRole === 'Monitor') {
+    const [owned] = await pool.query("SELECT id_horario_monitor FROM HorarioMonitor WHERE id_horario_monitor = ? AND id_usuario = ? AND id_periodo = ? AND estado = 'Activo'", [input.scheduleId, session.user.id, periodId])
+    if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El horario no existe o no te pertenece.')
+  }
+
+  return queryAvailableScheduleSpaces(pool, input, periodId, session.activeRole, input.scheduleId)
 }
 
 export async function listStudentStaffSchedules(session: any) {
@@ -494,7 +564,7 @@ export async function listStudentStaffSchedules(session: any) {
       JOIN Asignatura a ON a.id_asignatura=aa.id_asignatura
       JOIN PeriodoAcademico p ON p.id_periodo=aa.id_periodo AND p.estado='Activo'
       LEFT JOIN AsignacionEspacio ae ON ae.id_disponibilidad=d.id_disponibilidad AND ae.estado='Activo'
-        AND ae.fecha_inicio<=CURRENT_DATE AND (ae.fecha_fin IS NULL OR ae.fecha_fin>=CURRENT_DATE)
+        AND ae.fecha_inicio<=p.fecha_fin AND (ae.fecha_fin IS NULL OR ae.fecha_fin>=p.fecha_inicio)
       LEFT JOIN Espacio e ON e.id_espacio=ae.id_espacio
      WHERE aa.estado='Activa' AND d.estado='Activo'
     UNION ALL
@@ -527,41 +597,134 @@ const tutorAvailabilityInput = z.object({
   startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   modality: z.enum(['Presencial', 'Virtual']),
+  spaceId: z.preprocess((value) => value === '' || value === '0' || value === 0 || value === undefined || value === null ? null : value, z.coerce.number().int().positive().nullable()),
 }).refine((value) => value.endTime > value.startTime, { path: ['endTime'], message: 'La hora final debe ser posterior a la inicial.' })
 
-async function requireTutorAssignment(userId: number, assignmentId?: number) {
+async function requireTutorAssignment(userId: number, assignmentId?: number, db: any = pool, periodId?: number) {
   const params:any[]=[userId]
+  const periodFilter=periodId?' AND aa.id_periodo=?':" AND aa.id_periodo=(SELECT id_periodo FROM PeriodoAcademico WHERE estado='Activo' ORDER BY fecha_inicio DESC LIMIT 1)"
+  if(periodId)params.push(periodId)
   const assignmentFilter=assignmentId?' AND aa.id_asignacion=?':''
   if(assignmentId)params.push(assignmentId)
-  const [rows] = await pool.query(`SELECT aa.id_asignacion AS id FROM AsignacionAcademica aa JOIN Rol r ON r.id_rol=aa.id_rol
+  const [rows] = await db.query(`SELECT aa.id_asignacion AS id FROM AsignacionAcademica aa JOIN Rol r ON r.id_rol=aa.id_rol
     WHERE aa.id_usuario=? AND r.nombre='Tutor' AND aa.estado='Activa'
-      AND aa.id_periodo=(SELECT id_periodo FROM PeriodoAcademico WHERE estado='Activo' ORDER BY fecha_inicio DESC LIMIT 1)${assignmentFilter}`, params)
+      ${periodFilter}${assignmentFilter} FOR UPDATE`, params)
   if (!rows.length) throw new DataError(403, 'TUTOR_ASSIGNMENT_REQUIRED', 'La asignación académica no pertenece a tu cuenta o no está activa en el periodo actual.')
   if (!assignmentId && rows.length !== 1) throw new DataError(422, 'TUTOR_ASSIGNMENT_AMBIGUOUS', 'Selecciona la asignatura del horario antes de guardar el bloque.')
   return Number(rows[0].id)
 }
 
+async function getActiveSchedulePeriod(connection: any) {
+  const [periods] = await connection.query(`SELECT id_periodo AS id,
+      DATE_FORMAT(fecha_inicio, '%Y-%m-%d') AS startDate,
+      DATE_FORMAT(fecha_fin, '%Y-%m-%d') AS endDate
+    FROM PeriodoAcademico WHERE estado='Activo' ORDER BY fecha_inicio DESC LIMIT 1`)
+  if (!periods.length) throw new DataError(409, 'ACTIVE_PERIOD_REQUIRED', 'No hay un periodo académico activo para guardar el horario.')
+  return { id: Number(periods[0].id), startDate: periods[0].startDate, endDate: periods[0].endDate }
+}
+
+async function assertScheduleSpaceAvailable(connection: any, input: { day: string; startTime: string; endTime: string; modality: string; spaceId: number | null }, periodId: number, role: 'Tutor' | 'Monitor', excludeScheduleId?: number) {
+  if (!input.spaceId) {
+    if (input.modality !== 'Virtual') throw new DataError(422, 'SPACE_REQUIRED', 'Selecciona un espacio para los horarios presenciales o híbridos.')
+    return
+  }
+
+  const [spaces] = await connection.query("SELECT tipo AS type FROM Espacio WHERE id_espacio=? AND estado='Activo' FOR UPDATE", [input.spaceId])
+  if (!spaces.length) throw new DataError(422, 'SPACE_NOT_FOUND', 'El espacio seleccionado no está disponible.')
+  const isVirtualSpace = spaces[0].type === 'Virtual'
+  if ((input.modality === 'Virtual') !== isVirtualSpace) {
+    throw new DataError(422, 'SPACE_MODALITY_MISMATCH', input.modality === 'Virtual'
+      ? 'Para una atención virtual, selecciona un espacio virtual o deja el espacio sin asignar.'
+      : 'Los horarios presenciales o híbridos requieren un espacio físico.')
+  }
+
+  const tutorScheduleExclusion = role === 'Tutor' ? excludeScheduleId ?? null : null
+  const [tutorConflicts] = await connection.query(`SELECT d.id_disponibilidad
+    FROM AsignacionEspacio ae
+    JOIN Disponibilidad d ON d.id_disponibilidad=ae.id_disponibilidad AND d.estado='Activo'
+    JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion AND aa.estado='Activa'
+    JOIN PeriodoAcademico p ON p.id_periodo=aa.id_periodo AND p.estado='Activo'
+    WHERE ae.id_espacio=? AND ae.estado='Activo' AND p.id_periodo=?
+      AND ae.fecha_inicio<=p.fecha_fin AND (ae.fecha_fin IS NULL OR ae.fecha_fin>=p.fecha_inicio)
+      AND d.dia_semana=? AND d.hora_inicio<? AND d.hora_fin>?
+      AND (? IS NULL OR d.id_disponibilidad<>?)
+    LIMIT 1 FOR UPDATE`, [input.spaceId, periodId, input.day, input.endTime, input.startTime, tutorScheduleExclusion, tutorScheduleExclusion])
+  if (tutorConflicts.length) throw new DataError(409, 'SPACE_UNAVAILABLE', 'Ese espacio ya está ocupado en el día y horario seleccionados.')
+
+  const monitorScheduleExclusion = role === 'Monitor' ? excludeScheduleId ?? null : null
+  const [monitorConflicts] = await connection.query(`SELECT hm.id_horario_monitor
+    FROM HorarioMonitor hm
+    WHERE hm.id_espacio=? AND hm.id_periodo=? AND hm.estado='Activo'
+      AND hm.dia_semana=? AND hm.hora_inicio<? AND hm.hora_fin>?
+      AND (? IS NULL OR hm.id_horario_monitor<>?)
+    LIMIT 1 FOR UPDATE`, [input.spaceId, periodId, input.day, input.endTime, input.startTime, monitorScheduleExclusion, monitorScheduleExclusion])
+  if (monitorConflicts.length) throw new DataError(409, 'SPACE_UNAVAILABLE', 'Ese espacio ya está ocupado en el día y horario seleccionados.')
+}
+
+async function lockScheduleOwner(connection: any, userId: number) {
+  await connection.query('SELECT id_usuario FROM Usuario WHERE id_usuario=? FOR UPDATE', [userId])
+}
+
 export async function createTutorAvailability(session: any, payload: unknown) {
   if (session.activeRole !== 'Tutor') throw new DataError(403, 'FORBIDDEN', 'Esta operación solo está disponible para tutores.')
   const input = tutorAvailabilityInput.parse(payload)
-  const assignmentId=await requireTutorAssignment(session.user.id, input.assignmentId)
-  const [overlap] = await pool.query(`SELECT id_disponibilidad FROM Disponibilidad d JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion
-    WHERE aa.id_usuario=? AND aa.estado='Activa' AND d.dia_semana=? AND d.estado='Activo' AND d.hora_inicio < ? AND d.hora_fin > ?`, [session.user.id, input.day, input.endTime, input.startTime])
-  if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otra disponibilidad activa.')
-  const [result] = await pool.execute("INSERT INTO Disponibilidad (id_asignacion,dia_semana,hora_inicio,hora_fin,modalidad,estado) VALUES (?,?,?,?,?,'Activo')", [assignmentId, input.day, input.startTime, input.endTime, input.modality])
-  return { id: Number(result.insertId) }
+  const connection = await pool.getConnection()
+  try {
+    await connection.beginTransaction()
+    await lockScheduleOwner(connection, session.user.id)
+    const period = await getActiveSchedulePeriod(connection)
+    const assignmentId = await requireTutorAssignment(session.user.id, input.assignmentId, connection, period.id)
+    const [overlap] = await connection.query(`SELECT d.id_disponibilidad FROM Disponibilidad d
+      JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion
+      WHERE aa.id_usuario=? AND aa.id_periodo=? AND aa.estado='Activa' AND d.dia_semana=? AND d.estado='Activo'
+        AND d.hora_inicio<? AND d.hora_fin>? FOR UPDATE`, [session.user.id, period.id, input.day, input.endTime, input.startTime])
+    if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otra disponibilidad activa.')
+    await assertScheduleSpaceAvailable(connection, input, period.id, 'Tutor')
+    const [result] = await connection.execute("INSERT INTO Disponibilidad (id_asignacion,dia_semana,hora_inicio,hora_fin,modalidad,estado) VALUES (?,?,?,?,?,'Activo')", [assignmentId, input.day, input.startTime, input.endTime, input.modality])
+    if (input.spaceId) await connection.execute("INSERT INTO AsignacionEspacio (id_disponibilidad,id_espacio,fecha_inicio,fecha_fin,estado) VALUES (?,?,?,?, 'Activo')", [result.insertId, input.spaceId, period.startDate, period.endDate])
+    await connection.commit()
+    return { id: Number(result.insertId) }
+  } catch (error) {
+    await connection.rollback()
+    throw error
+  } finally {
+    connection.release()
+  }
 }
 
 export async function updateTutorAvailability(session: any, id: number, payload: unknown) {
   if (session.activeRole !== 'Tutor') throw new DataError(403, 'FORBIDDEN', 'Esta operación solo está disponible para tutores.')
   const input = tutorAvailabilityInput.parse(payload)
-  const [owned] = await pool.query(`SELECT d.id_disponibilidad FROM Disponibilidad d JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion WHERE d.id_disponibilidad=? AND aa.id_usuario=?`, [id, session.user.id])
-  if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El bloque no existe o no te pertenece.')
-  const assignmentId=await requireTutorAssignment(session.user.id,input.assignmentId)
-  const [overlap] = await pool.query(`SELECT d.id_disponibilidad FROM Disponibilidad d JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion WHERE aa.id_usuario=? AND aa.estado='Activa' AND d.id_disponibilidad<>? AND d.dia_semana=? AND d.estado='Activo' AND d.hora_inicio < ? AND d.hora_fin > ?`, [session.user.id, id, input.day, input.endTime, input.startTime])
-  if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otra disponibilidad activa.')
-  await pool.execute('UPDATE Disponibilidad SET id_asignacion=?,dia_semana=?,hora_inicio=?,hora_fin=?,modalidad=? WHERE id_disponibilidad=?', [assignmentId,input.day,input.startTime,input.endTime,input.modality,id])
-  return { id }
+  const connection = await pool.getConnection()
+  try {
+    await connection.beginTransaction()
+    await lockScheduleOwner(connection, session.user.id)
+    const period = await getActiveSchedulePeriod(connection)
+    const [owned] = await connection.query(`SELECT d.id_disponibilidad FROM Disponibilidad d
+      JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion
+      WHERE d.id_disponibilidad=? AND aa.id_usuario=? AND aa.id_periodo=? AND aa.estado='Activa' AND d.estado='Activo' FOR UPDATE`, [id, session.user.id, period.id])
+    if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El bloque no existe o no te pertenece.')
+    const assignmentId = await requireTutorAssignment(session.user.id, input.assignmentId, connection, period.id)
+    const [overlap] = await connection.query(`SELECT d.id_disponibilidad FROM Disponibilidad d
+      JOIN AsignacionAcademica aa ON aa.id_asignacion=d.id_asignacion
+      WHERE aa.id_usuario=? AND aa.id_periodo=? AND aa.estado='Activa' AND d.id_disponibilidad<>?
+        AND d.dia_semana=? AND d.estado='Activo' AND d.hora_inicio<? AND d.hora_fin>? FOR UPDATE`, [session.user.id, period.id, id, input.day, input.endTime, input.startTime])
+    if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otra disponibilidad activa.')
+    await assertScheduleSpaceAvailable(connection, input, period.id, 'Tutor', id)
+    await connection.execute('UPDATE Disponibilidad SET id_asignacion=?,dia_semana=?,hora_inicio=?,hora_fin=?,modalidad=? WHERE id_disponibilidad=?', [assignmentId,input.day,input.startTime,input.endTime,input.modality,id])
+    const [currentSpaces] = await connection.query("SELECT id_asignacion_espacio AS id,id_espacio AS spaceId FROM AsignacionEspacio WHERE id_disponibilidad=? AND estado='Activo' FOR UPDATE", [id])
+    if (Number(currentSpaces[0]?.spaceId ?? 0) !== Number(input.spaceId ?? 0)) {
+      if (currentSpaces.length) await connection.execute("UPDATE AsignacionEspacio SET estado='Inactivo',fecha_fin=COALESCE(fecha_fin,CURRENT_DATE) WHERE id_disponibilidad=? AND estado='Activo'", [id])
+      if (input.spaceId) await connection.execute("INSERT INTO AsignacionEspacio (id_disponibilidad,id_espacio,fecha_inicio,fecha_fin,estado) VALUES (?,?,?,?, 'Activo')", [id, input.spaceId, period.startDate, period.endDate])
+    }
+    await connection.commit()
+    return { id }
+  } catch (error) {
+    await connection.rollback()
+    throw error
+  } finally {
+    connection.release()
+  }
 }
 
 export async function deleteTutorAvailability(session: any, id: number) {
@@ -583,35 +746,51 @@ const monitorAvailabilityInput = z.object({
 export async function createMonitorAvailability(session: any, payload: unknown) {
   if (session.activeRole !== 'Monitor') throw new DataError(403, 'FORBIDDEN', 'Esta operación solo está disponible para monitores.')
   const input = monitorAvailabilityInput.parse(payload)
-  const [periods] = await pool.query("SELECT id_periodo AS id FROM PeriodoAcademico WHERE estado='Activo' ORDER BY fecha_inicio DESC LIMIT 1")
-  if (!periods.length) throw new DataError(409, 'ACTIVE_PERIOD_REQUIRED', 'No hay un periodo académico activo para guardar el horario.')
-  if (input.spaceId) {
-    const [spaces] = await pool.query("SELECT id_espacio FROM Espacio WHERE id_espacio=? AND estado='Activo'", [input.spaceId])
-    if (!spaces.length) throw new DataError(422, 'SPACE_NOT_FOUND', 'El espacio seleccionado no está disponible.')
+  const connection = await pool.getConnection()
+  try {
+    await connection.beginTransaction()
+    await lockScheduleOwner(connection, session.user.id)
+    const period = await getActiveSchedulePeriod(connection)
+    const [overlap] = await connection.query(`SELECT id_horario_monitor FROM HorarioMonitor WHERE id_usuario=? AND id_periodo=? AND estado='Activo'
+      AND dia_semana=? AND hora_inicio<? AND hora_fin>? FOR UPDATE`, [session.user.id, period.id, input.day, input.endTime, input.startTime])
+    if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otro horario activo.')
+    await assertScheduleSpaceAvailable(connection, input, period.id, 'Monitor')
+    const minutes = Number(input.endTime.slice(0, 2)) * 60 + Number(input.endTime.slice(3)) - Number(input.startTime.slice(0, 2)) * 60 - Number(input.startTime.slice(3))
+    const [result] = await connection.execute("INSERT INTO HorarioMonitor (id_usuario,id_periodo,dia_semana,hora_inicio,hora_fin,duracion_minutos,modalidad,id_espacio,estado) VALUES (?,?,?,?,?,?,?,?, 'Activo')", [session.user.id, period.id, input.day, input.startTime, input.endTime, minutes, input.modality, input.spaceId])
+    await connection.commit()
+    return { id: Number(result.insertId) }
+  } catch (error) {
+    await connection.rollback()
+    throw error
+  } finally {
+    connection.release()
   }
-  const [overlap] = await pool.query(`SELECT id_horario_monitor FROM HorarioMonitor WHERE id_usuario=? AND id_periodo=? AND estado='Activo'
-    AND dia_semana=? AND hora_inicio<? AND hora_fin>?`, [session.user.id, periods[0].id, input.day, input.endTime, input.startTime])
-  if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otro horario activo.')
-  const minutes = Number(input.endTime.slice(0, 2)) * 60 + Number(input.endTime.slice(3)) - Number(input.startTime.slice(0, 2)) * 60 - Number(input.startTime.slice(3))
-  const [result] = await pool.execute("INSERT INTO HorarioMonitor (id_usuario,id_periodo,dia_semana,hora_inicio,hora_fin,duracion_minutos,modalidad,id_espacio,estado) VALUES (?,?,?,?,?,?,?,?, 'Activo')", [session.user.id, periods[0].id, input.day, input.startTime, input.endTime, minutes, input.modality, input.spaceId])
-  return { id: Number(result.insertId) }
 }
 
 export async function updateMonitorAvailability(session: any, id: number, payload: unknown) {
   if (session.activeRole !== 'Monitor') throw new DataError(403, 'FORBIDDEN', 'Esta operación solo está disponible para monitores.')
   const input = monitorAvailabilityInput.parse(payload)
-  const [owned] = await pool.query("SELECT id_horario_monitor AS id,id_periodo AS periodId FROM HorarioMonitor WHERE id_horario_monitor=? AND id_usuario=? AND estado='Activo'", [id, session.user.id])
-  if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El horario no existe o no te pertenece.')
-  if (input.spaceId) {
-    const [spaces] = await pool.query("SELECT id_espacio FROM Espacio WHERE id_espacio=? AND estado='Activo'", [input.spaceId])
-    if (!spaces.length) throw new DataError(422, 'SPACE_NOT_FOUND', 'El espacio seleccionado no está disponible.')
+  const connection = await pool.getConnection()
+  try {
+    await connection.beginTransaction()
+    await lockScheduleOwner(connection, session.user.id)
+    const period = await getActiveSchedulePeriod(connection)
+    const [owned] = await connection.query("SELECT id_horario_monitor FROM HorarioMonitor WHERE id_horario_monitor=? AND id_usuario=? AND id_periodo=? AND estado='Activo' FOR UPDATE", [id, session.user.id, period.id])
+    if (!owned.length) throw new DataError(404, 'AVAILABILITY_NOT_FOUND', 'El horario no existe o no te pertenece en el periodo actual.')
+    const [overlap] = await connection.query(`SELECT id_horario_monitor FROM HorarioMonitor WHERE id_usuario=? AND id_periodo=? AND estado='Activo'
+      AND id_horario_monitor<>? AND dia_semana=? AND hora_inicio<? AND hora_fin>? FOR UPDATE`, [session.user.id, period.id, id, input.day, input.endTime, input.startTime])
+    if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otro horario activo.')
+    await assertScheduleSpaceAvailable(connection, input, period.id, 'Monitor', id)
+    const minutes = Number(input.endTime.slice(0, 2)) * 60 + Number(input.endTime.slice(3)) - Number(input.startTime.slice(0, 2)) * 60 - Number(input.startTime.slice(3))
+    await connection.execute('UPDATE HorarioMonitor SET dia_semana=?,hora_inicio=?,hora_fin=?,duracion_minutos=?,modalidad=?,id_espacio=? WHERE id_horario_monitor=? AND id_usuario=?', [input.day, input.startTime, input.endTime, minutes, input.modality, input.spaceId, id, session.user.id])
+    await connection.commit()
+    return { id }
+  } catch (error) {
+    await connection.rollback()
+    throw error
+  } finally {
+    connection.release()
   }
-  const [overlap] = await pool.query(`SELECT id_horario_monitor FROM HorarioMonitor WHERE id_usuario=? AND id_periodo=? AND estado='Activo'
-    AND id_horario_monitor<>? AND dia_semana=? AND hora_inicio<? AND hora_fin>?`, [session.user.id, owned[0].periodId, id, input.day, input.endTime, input.startTime])
-  if (overlap.length) throw new DataError(409, 'AVAILABILITY_OVERLAP', 'El bloque se cruza con otro horario activo.')
-  const minutes = Number(input.endTime.slice(0, 2)) * 60 + Number(input.endTime.slice(3)) - Number(input.startTime.slice(0, 2)) * 60 - Number(input.startTime.slice(3))
-  await pool.execute('UPDATE HorarioMonitor SET dia_semana=?,hora_inicio=?,hora_fin=?,duracion_minutos=?,modalidad=?,id_espacio=? WHERE id_horario_monitor=? AND id_usuario=?', [input.day, input.startTime, input.endTime, minutes, input.modality, input.spaceId, id, session.user.id])
-  return { id }
 }
 
 export async function deleteMonitorAvailability(session: any, id: number) {

@@ -158,6 +158,33 @@ input[type='radio'] { flex-shrink: 0; }
 :is(button, a, input, select, textarea, summary):focus-visible { outline: .125rem solid var(--brand-green); outline-offset: .125rem; }
 .subject-dropdown summary { min-height: var(--touch-target); }
 
+/* Keep compact labels and values readable in narrow headers and cards. */
+.month-selector {
+  flex: 0 0 auto;
+  flex-direction: row !important;
+  flex-wrap: nowrap;
+  align-items: center !important;
+  gap: .5rem;
+  white-space: nowrap;
+}
+.month-selector input {
+  flex: 0 1 10.75rem;
+  width: 10.75rem;
+  min-width: min(10.75rem, calc(100vw - 5rem));
+}
+.horizontal-bar > div:first-child { align-items: baseline; gap: .75rem; }
+.horizontal-bar > div:first-child span { flex: 1 1 auto; min-width: 0; }
+.horizontal-bar > div:first-child b { flex: 0 0 auto; margin-left: auto; padding-left: .25rem; }
+.compact-session-main { min-width: 0; }
+.compact-session-main > strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+  line-height: 1.35;
+}
+td, th { overflow-wrap: anywhere; }
+
 @container (max-width: 32rem) {
   .form-columns, .modal-form .form-columns, .report-filters .form-columns { grid-template-columns: minmax(0, 1fr); }
   .modal-actions { flex-direction: column; }
@@ -341,6 +368,10 @@ input[type='radio'] { flex-shrink: 0; }
 
 /* Wider, grouped request form with consistent spacing and clear steps. */
 .student-request-panel { width: 100%; max-width: 66rem; padding: clamp(1rem, 2.2vw, 1.75rem); }
+.student-request-view { display: grid; align-self: center; width: min(100%, 66rem); min-width: 0; gap: clamp(1rem, 1.8vw, 1.5rem); }
+.student-request-view > .page-header { width: 100%; margin: 0; }
+.student-request-panel { max-width: none; margin: 0; }
+.student-request-panel .panel-heading > .quick-icon { display: grid; flex: 0 0 2.75rem; width: 2.75rem; height: 2.75rem; place-items: center; }
 .student-request-form { width: 100%; max-width: none !important; gap: clamp(.875rem, 1.5vw, 1.25rem); }
 .student-request-section-heading { display: flex; align-items: flex-start; gap: .75rem; padding-top: .5rem; border-top: 1px solid #edf1ee; }
 .student-request-section-heading > span { display: grid; flex: 0 0 2rem; height: 2rem; place-items: center; border-radius: 50%; color: var(--brand-green); background: #e9f4ef; font-size: .75rem; font-weight: 800; }
@@ -388,6 +419,24 @@ input[type='radio'] { flex-shrink: 0; }
 .report-actions { justify-content: flex-end; }
 .period-actions { gap: .625rem; }
 
+/* Period summary: keep its title and state together and prevent narrow flex columns. */
+.period-modal-content { min-width: 0; }
+.period-status-card { align-items: center; gap: 1rem; }
+.period-badge-large { display: flex; flex: 0 0 45%; align-items: center; gap: .75rem; min-width: 14rem; }
+.period-badge-large > svg { flex: 0 0 1.5rem; }
+.period-badge-large > div { flex: 1 1 auto; min-width: 0; }
+.period-badge-large h2 { margin: 0 0 .3rem; line-height: 1.3; overflow-wrap: normal; word-break: normal; }
+.badge-active-tag { display: inline-flex; max-width: 100%; overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+.period-description { flex: 1 1 20rem; min-width: 0; line-height: 1.5; }
+.period-details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.period-detail-item { min-width: 0; }
+.period-detail-item .detail-value { overflow-wrap: anywhere; line-height: 1.45; }
+
+/* Keep the request status label intact; let the toolbar wrap at control boundaries. */
+.request-status-filter { flex: 0 0 auto; flex-wrap: nowrap; gap: .5rem; white-space: nowrap; }
+.request-status-filter select { flex: 0 1 9rem; min-width: 8rem; }
+.request-result-count, .sessions-result-count { flex: 0 0 auto; }
+
 @media (max-width: 62.5rem) {
   .staff-schedule-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .staff-schedule-filters .staff-schedule-search { grid-column: span 3; }
@@ -417,4 +466,19 @@ input[type='radio'] { flex-shrink: 0; }
   .staff-schedule-details { grid-template-columns: minmax(0,1fr); }
   .student-request-form .form-columns, .request-assignment-fields { grid-template-columns: minmax(0,1fr); }
   .staff-schedule-results-meta { align-items: flex-start; flex-wrap: wrap; }
+}
+@media (max-width: 37.5rem) {
+  .period-status-card { align-items: stretch; flex-direction: column; }
+  .period-badge-large { flex: 0 0 auto; width: 100%; min-width: 0; }
+  .period-badge-large > div { flex: 1 1 auto; }
+  .period-badge-large h2 { overflow-wrap: normal; word-break: normal; }
+  .badge-active-tag { white-space: nowrap; }
+  .period-description { flex-basis: auto; }
+  .period-details-grid { grid-template-columns: minmax(0, 1fr); }
+  .request-toolbar { gap: .65rem; }
+  .request-status-filter { flex: 1 1 11rem; justify-content: flex-start; }
+  .request-status-filter select { flex: 1 1 auto; min-width: 0; }
+  .request-toolbar .sessions-result-count { flex-basis: 100%; text-align: right; }
+  .student-request-view { width: 100%; gap: 1rem; }
+  .student-request-panel .panel-heading { align-items: center; }
 }
